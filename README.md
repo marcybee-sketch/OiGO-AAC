@@ -13,5 +13,6 @@ English and Spanish. No account needed. Words, photos and the log stay in the br
 - `index.html`: the whole app
 - `manifest.json`, `icon-192.png`, `icon-512.png`: for installing to a home screen
 - `sw.js`: offline use
+- `voice/`: recorded boy and girl voices in English and Spanish. Each file is a list of phrases followed by their mp3 clips. If the files change, raise `PACK` in `index.html` and the number in the file names
 
 GitHub Pages serves this repository. By Brizuela Creative.

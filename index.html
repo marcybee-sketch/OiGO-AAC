@@ -646,7 +646,8 @@ const SPOT = { head: [24, 7], throat: [24, 15.500], chest: [24, 21], stomach: [2
 const body = k => { const [x, y] = SPOT[k]; return `<svg class="e bd" viewBox="0 0 48 48" aria-hidden="true"><g stroke="#4F78B8" stroke-linecap="round" stroke-width="5" fill="none"><path d="M18 19L10.500 30M30 19L37.500 30M21 32L20 44M27 32L28 44"/></g><rect x="16.500" y="15" width="15" height="19" rx="6" fill="#4F78B8"/><circle cx="24" cy="8" r="7" fill="${k === 'back' ? '#5A3B28' : '#F2C9A1'}"/>${k === 'back' ? '' : '<g fill="#18192E"><circle cx="21.500" cy="7.500" r=".9"/><circle cx="26.500" cy="7.500" r=".9"/></g>'}<circle cx="${x}" cy="${y}" r="5" fill="#FF4B33" stroke="#fff" stroke-width="1.600"/></svg>`; };
 
 /* ---------- state, kept on this device ---------- */
-const DEF = { v: 1, set: { lang: 'en', voice: '', rate: .9, tap: true, qs: true, as: true, peek: false, big: false, other: true, log: true }, words: [], sets: [], scripts: [], hid: [], log: [],
+const WHO = { benji: 'Boy', pixie: 'Girl', device: "This device's voice" };
+const DEF = { v: 1, set: { lang: 'en', who: 'benji', voice: '', rate: .9, tap: true, qs: true, as: true, peek: false, big: false, other: true, log: true }, words: [], sets: [], scripts: [], hid: [], log: [],
   ui: { tab: 'talk', cat: 'core', msg: [], lock: false, gt: 'guide', range: '7', ask: { step: 'setup', q: '', o: '' }, sc: null, ed: null, nw: '' } };
 let S = structuredClone(DEF), saveOK = true, volatile = false;
 const DB = new Promise(res => { try { const r = indexedDB.open('oigo-web', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = r.onblocked = () => res(null); } catch { res(null); } });
@@ -670,6 +671,7 @@ function clean(d) {
   if (!d || typeof d !== 'object') return o;
   for (const k in o.set) if (typeof d.set?.[k] === typeof o.set[k]) o.set[k] = d.set[k];
   if (o.set.lang !== 'es') o.set.lang = 'en';
+  if (!WHO[o.set.who]) o.set.who = 'benji';
   o.words = arr(d.words).filter(w => w?.name).map(w => ({ id: str(w.id), name: str(w.name, 40), photo: /^data:image\/(jpeg|png|webp);base64,[\w+/=]+$/.test(w.photo) ? w.photo : '' }));
   o.sets = arr(d.sets).filter(s => s?.q).map(s => ({ id: str(s.id), q: str(s.q), o: str(s.o, 600) }));
   o.scripts = arr(d.scripts).filter(s => s?.name).map(s => ({ id: str(s.id), name: str(s.name, 80), lines: arr(s.lines).map(l => str(l)) }));
@@ -689,6 +691,55 @@ addEventListener('pagehide', flush); document.addEventListener('visibilitychange
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 /* ---------- voice ---------- */
+/* Recorded voices. Each pack is one file: a list of phrases, then their sound clips (mp3).
+   "core" has words, scripts and ready answers; "more" has the common full sentences. */
+const PACK = 1, packs = {}, waiting = {};
+let clipAudio, clipUrl, speakNo = 0;
+async function getPack(name) {
+  if (packs[name] || waiting[name]) return waiting[name];
+  return waiting[name] = (async () => {
+    try {
+      const url = new URL(`voice/${name}-${PACK}.bin`, location.href).href;
+      let box = null, r = null;
+      try { box = await caches.open('voice-1'); r = await box.match(url); } catch {}
+      if (!r) { r = await fetch(url); if (!r.ok) throw 0; if (box) try { await box.put(url, r.clone()); } catch {} }
+      const b = await r.arrayBuffer(), n = new DataView(b).getUint32(0, true);
+      packs[name] = { ix: new Map(Object.entries(JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))))), at: 4 + n, b };
+    } catch {} finally { delete waiting[name]; }
+  })();
+}
+async function getVoice() { const p = S.set.who + '-' + S.set.lang; if (S.set.who === 'device') return; await getPack(p + '-core'); getPack(p + '-more'); }
+addEventListener('online', getVoice);
+function clip(k) {
+  for (const part of ['core', 'more']) { const p = packs[`${S.set.who}-${S.set.lang}-${part}`], c = p?.ix.get(k); if (c) return new Uint8Array(p.b, p.at + c[0], c[1]); }
+}
+/* the whole phrase if it was recorded, else the fewest recorded pieces that make it up, else nothing */
+function clips(text) {
+  const k = norm(text), one = clip(k); if (one) return [one];
+  const t = k.split(' '), out = [];
+  if (t.length > 60) return null;
+  for (let i = 0; i < t.length;) {
+    let j = Math.min(t.length, i + 8), c;
+    for (; j > i; j--) if ((c = clip(t.slice(i, j).join(' ').replace(/,$/, '')))) break;
+    if (!c) return null;
+    out.push(c); i = j;
+  }
+  return out;
+}
+function hush() { speakNo++; try { clipAudio?.pause(); } catch {} try { synth?.cancel(); } catch {} }
+function speak(text, must = true) {
+  if (!text) return;
+  hush();
+  const c = S.set.who !== 'device' && clips(text); if (!c) { getVoice(); return deviceSpeak(text, must); }
+  const no = speakNo, fail = e => { if (no === speakNo && e?.name !== 'AbortError') deviceSpeak(text, must); };
+  try {
+    clipAudio = clipAudio || new Audio(); if (clipUrl) URL.revokeObjectURL(clipUrl);
+    clipAudio.src = clipUrl = URL.createObjectURL(new Blob(c, { type: 'audio/mpeg' }));
+    clipAudio.preservesPitch = clipAudio.webkitPreservesPitch = true;
+    clipAudio.defaultPlaybackRate = clipAudio.playbackRate = S.set.rate / .9;
+    clipAudio.play()?.catch(fail);
+  } catch (e) { fail(e); }
+}
 const synth = window.speechSynthesis; let voices = [], utt;
 const ODD = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|kathy|ralph|deranged|hysterical|pipe organ|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley)\b/i;
 const getVoices = () => { try { voices = synth.getVoices(); } catch {} };
@@ -698,8 +749,7 @@ function voice() {
   const l = forLang(), reg = S.set.lang === 'es' ? /es[-_](us|mx)/i : /en[-_]us/i;
   return l.find(v => v.voiceURI === S.set.voice) || l.find(v => reg.test(v.lang) && /natural|premium|enhanced|samantha|google|paulina/i.test(v.name)) || l.find(v => reg.test(v.lang)) || l[0];
 }
-function speak(text, must = true) {
-  if (!text) return;
+function deviceSpeak(text, must = true) {
   if (!synth) { if (must) show(text); return; }
   try {
     synth.cancel(); utt = new SpeechSynthesisUtterance(text);
@@ -828,7 +878,7 @@ function vGrown() {
   <section class="panel"><h2>Your words</h2>${S.words.map(w => `<div class="li" style="--e:2.300rem">${pic(w.name)}<div><h3>${esc(w.name)}</h3></div><button class="b del" data-a="delword" data-i="${esc(w.id)}">Delete</button></div>`).join('') || `<p>No words yet. Try your child's favorite cup, toy, food or person.</p>`}<p class="hint">A photo also shows up in Ask whenever an answer has the same name. Add "pizza" with your own photo to use it in place of the drawing.</p></section></div>`;
   if (g === 'log') { const r = logRows(); h = `<div class="bs" style="margin:0 0 14px">${Object.entries(RANGES).sort((a, b) => (a[0] === 'all') - (b[0] === 'all') || a[0] - b[0]).map(([k, v]) => `<button class="b ${S.ui.range === k ? 'sel' : ''}" data-a="range" data-i="${k}" aria-pressed="${S.ui.range === k}">${v}</button>`).join('')}</div><section class="panel log"><h2>${r.length} ${r.length === 1 ? 'message' : 'messages'}</h2><p class="hint">What your child said with OiGO, to share with a therapist.${S.set.log ? '' : ' The log is turned off in Settings.'}</p>${r.length ? `<div class="bs"><button class="b pri" data-a="copylog">Copy for a therapist</button><button class="b del" data-a="clearlog">Delete all</button></div>` : ''}<div style="margin-top:8px">${r.slice(0, 300).map(l => `<div class="li"><div><h3>${esc(l.a)}</h3>${l.q ? `<p>${esc(l.q)}</p>` : ''}</div><time>${esc(when(l.t))}</time></div>`).join('')}</div></section>`; }
   if (g === 'set') { const s = S.set, sw = (k, a, b) => `<label class="sw"><span>${a}<small>${b}</small></span><input type="checkbox" role="switch" id="s-${k}" data-s="${k}" ${s[k] ? 'checked' : ''}></label>`, vs = forLang(), v = voice();
-   h = `<div class="g2"><section class="panel"><h2>Voice</h2><div class="field"><label class="f" for="vl">Language for words and voice</label><select id="vl" data-sel="lang"><option value="en" ${es() ? '' : 'selected'}>English</option><option value="es" ${es() ? 'selected' : ''}>Español</option></select></div>${vs.length ? `<div class="field"><label class="f" for="vv">Voice</label><select id="vv" data-sel="voice">${vs.map(x => `<option value="${esc(x.voiceURI)}" ${x === v ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : `<p class="hint">${synth ? 'This device has not listed a voice for this language. You can add one in your device settings.' : 'This browser cannot speak aloud, so OiGO shows messages in large letters.'}</p>`}<div class="field"><label class="f" for="vr">Speed</label><select id="vr" data-sel="rate">${[[.6, 'Slow'], [.9, 'Normal'], [1.15, 'Fast']].map(([n, t]) => `<option value="${n}" ${s.rate === n ? 'selected' : ''}>${t}</option>`).join('')}</select></div><div class="bs"><button class="b grn" data-a="test">Test the voice</button></div><p class="hint">No sound? Turn up the volume and check that the device isn't on silent.</p></section>
+   h = `<div class="g2"><section class="panel"><h2>Voice</h2><div class="field"><label class="f" for="vl">Language for words and voice</label><select id="vl" data-sel="lang"><option value="en" ${es() ? '' : 'selected'}>English</option><option value="es" ${es() ? 'selected' : ''}>Español</option></select></div><div class="field"><label class="f" for="vw">Voice</label><select id="vw" data-sel="who">${Object.entries(WHO).map(([k, n]) => `<option value="${k}" ${s.who === k ? 'selected' : ''}>${n}</option>`).join('')}</select>${s.who === 'device' ? '' : '<small>Recorded voices say OiGO\'s own words and scripts. This device\'s voice says anything you add.</small>'}</div>${vs.length ? `<div class="field"><label class="f" for="vv">${s.who === 'device' ? 'Device voice' : 'Voice for words you add'}</label><select id="vv" data-sel="voice">${vs.map(x => `<option value="${esc(x.voiceURI)}" ${x === v ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : `<p class="hint">${synth ? 'This device has not listed a voice for this language. You can add one in your device settings.' : 'This browser cannot speak aloud, so OiGO shows messages in large letters.'}</p>`}<div class="field"><label class="f" for="vr">Speed</label><select id="vr" data-sel="rate">${[[.6, 'Slow'], [.9, 'Normal'], [1.15, 'Fast']].map(([n, t]) => `<option value="${n}" ${s.rate === n ? 'selected' : ''}>${t}</option>`).join('')}</select></div><div class="bs"><button class="b grn" data-a="test">Test the voice</button></div><p class="hint">No sound? Turn up the volume and check that the device isn't on silent.</p></section>
    <section class="panel"><h2>For your child</h2>${sw('tap', 'Speak each word', 'Say every picture word as it is tapped')}${sw('peek', 'Hear first, then choose', 'In Ask, the first tap says the answer and the second tap picks it')}${sw('other', 'Always offer "Something else"', 'Your child can turn down every answer you gave')}${sw('big', 'Bigger pictures', 'Fewer, larger buttons in each row. This moves words to new spots')}${sw('qs', 'Read questions aloud', 'When picture cards open')}${sw('as', 'Read answers aloud', 'When your child picks a card')}${sw('log', 'Keep an answer log', 'Saved on this device only')}</section>
    <section class="panel full"><h2>Backup</h2><p>Your words, photos, scripts and log stay in this browser, and nobody else can see them. Clearing the browser deletes them. iPhone and iPad browsers may also clear them on their own, so keep a backup.</p><div class="bs"><button class="b" data-a="backup">Copy backup</button></div><form data-f="restore" style="margin-top:16px"><label class="f" for="bk">Restore from a backup</label><textarea id="bk" rows="3" style="min-height:84px" placeholder="Paste your backup here"></textarea><div class="bs"><button class="b">Restore</button></div></form></section><p class="hint full">OiGO by Brizuela Creative. "Oigo" means "I hear" in Spanish.</p></div>`; }
   return head() + `<main class="in page"><h1>For grown-ups</h1><div class="tabs">${Object.entries(tabs).map(([k, v]) => `<button class="b ${k === g ? 'sel' : ''}" data-a="gt" data-i="${k}" aria-pressed="${k === g}">${v}</button>`).join('')}</div>${h}</main>`;
@@ -857,7 +907,7 @@ const A = {
   ph(i) { const l = L(wordAt(i)); logIt(l); speak(l); save(); toast(l); },
   say() { const t = msgText(); if (!t) return toast(es() ? 'Toca un dibujo primero' : 'Tap a picture first'); logIt(t); save(); speak(t); },
   undo() { S.ui.msg.pop(); render(); }, clear() { S.ui.msg = []; synth?.cancel(); render(); },
-  lang() { S.set.lang = es() ? 'en' : 'es'; S.ui.msg = []; swapQ(); render(); toast(es() ? 'Palabras y voz en español' : 'Words and voice in English'); },
+  lang() { S.set.lang = es() ? 'en' : 'es'; S.ui.msg = []; swapQ(); render(); getVoice(); toast(es() ? 'Palabras y voz en español' : 'Words and voice in English'); },
   lock() { S.ui.lock = true; S.ui.ed = null; if (S.ui.tab === 'grown') S.ui.tab = 'talk'; render(1); toast('Locked. Hold the button for 2 seconds to unlock.'); },
   gt(i) { S.ui.tab = 'grown'; S.ui.gt = i; render(1); },
   quick(i) { const s = SETS.find(x => x.id === i); openCards(es() ? s.es : s.en, setOpts(s)); },
@@ -901,7 +951,7 @@ app.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if 
 app.addEventListener('submit', e => { e.preventDefault(); F[e.target.dataset.f]?.(e.target); });
 app.addEventListener('input', e => { const m = e.target.dataset.m; if (!m) return; const [a, b] = m.split('.'); if (b) S.ui[a][b] = e.target.value; else S.ui[a] = e.target.value; save(); });
 app.addEventListener('change', e => { const t = e.target; if (t.dataset.s) { S.set[t.dataset.s] = t.checked; document.body.classList.toggle('big', S.set.big); save(); }
-  if (t.dataset.sel) { const k = t.dataset.sel, id = t.id; S.set[k] = k === 'rate' ? +t.value : t.value; if (k === 'lang') { S.ui.msg = []; S.set.voice = ''; swapQ(); render(); $('#' + id)?.focus(); } save(); } });
+  if (t.dataset.sel) { const k = t.dataset.sel, id = t.id; S.set[k] = k === 'rate' ? +t.value : t.value; if (k === 'lang') { S.ui.msg = []; S.set.voice = ''; swapQ(); render(); $('#' + id)?.focus(); } if (k === 'who') { render(); $('#' + id)?.focus(); } if (k === 'who' || k === 'lang') getVoice(); save(); } });
 let ht; const holdOn = e => { const b = e.target.closest?.('[data-hold]'); if (!b || ht || (e.type === 'keydown' && !['Enter', ' '].includes(e.key))) return; e.preventDefault(); b.classList.add('on'); ht = setTimeout(() => { ht = 0; S.ui.lock = false; render(); }, 2000); };
 const holdOff = () => { clearTimeout(ht); ht = 0; $('[data-hold]')?.classList.remove('on'); };
 app.addEventListener('pointerdown', holdOn); app.addEventListener('keydown', holdOn);
@@ -909,7 +959,7 @@ app.addEventListener('pointerdown', holdOn); app.addEventListener('keydown', hol
 app.addEventListener('contextmenu', e => { if (e.target.closest('[data-hold],.w,.opt')) e.preventDefault(); });
 $('#show button').onclick = () => $('#show').close();
 
-load().catch(() => {}).then(() => { render(); flush(); });
+load().catch(() => {}).then(() => { render(); flush(); getVoice(); });
 /* extras that only work on OiGO's own website: install and offline use */
 if (!framed && location.protocol === 'https:') { const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.json'; document.head.append(l); navigator.serviceWorker?.register('sw.js').catch(() => {}); }
 }
