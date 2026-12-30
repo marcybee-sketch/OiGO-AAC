@@ -1,5 +1,5 @@
 // Offline support: newest copy when online, saved copy when not.
-const C = 'oigo-web-3'; // raise this with VER in index.html, so open pages move to the new version
+const C = 'oigo-web-4'; // raise this with VER in index.html, so open pages move to the new version
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(['./', 'manifest.json', 'icon-192.png', 'icon-512.png']))); self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   const old = (await caches.keys()).filter(x => x.startsWith('oigo') && x !== C);
