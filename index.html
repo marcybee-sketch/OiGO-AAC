@@ -33,6 +33,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 a{color:var(--blue-dd)}
 .in{max-width:1180px;margin:0 auto;padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px))}
 
+.home{display:block;background:var(--blue-dd);color:#fff;font-weight:800;font-size:.95rem;text-decoration:none}
+.home .in{display:flex;align-items:center;gap:8px;min-height:44px}
+.home:focus-visible{outline:3px solid #fff;outline-offset:-4px}
 .top{background:var(--blue-d);color:#fff;position:sticky;top:0;z-index:5}
 .bar{display:flex;align-items:center;gap:10px;min-height:52px}
 .logo{font-weight:900;font-size:1.6rem;letter-spacing:-.5px;line-height:1;margin-right:auto}
@@ -113,6 +116,7 @@ textarea{line-height:1.6;min-height:150px;resize:vertical}
 .q{background:var(--blue-d);color:#fff}
 .q .in{display:flex;align-items:center;gap:14px;padding-top:16px;padding-bottom:20px}
 .q h1{flex:1;font-size:clamp(1.6rem,5vw,2.6rem)}
+.back{padding-top:0;padding-bottom:10px}
 .hear{flex:none;border:0;border-radius:20px;background:var(--green);color:var(--green-ink);font-weight:900;font-size:1.05rem;padding:10px 16px;min-height:72px;min-width:78px;display:grid;justify-items:center;align-content:center;gap:2px;line-height:1.1}
 .hear svg{width:30px;height:30px}
 .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
@@ -726,10 +730,14 @@ function clips(text) {
   }
   return out;
 }
-function hush() { speakNo++; try { clipAudio?.pause(); } catch {} try { synth?.cancel(); } catch {} }
+/* iPhones can drop speech that starts in the same moment as cancel(), so cancel only when needed and note when */
+let cutAt = 0;
+function hush() { speakNo++; try { clipAudio?.pause(); } catch {} try { if (synth && (synth.speaking || synth.pending)) { synth.cancel(); cutAt = Date.now(); } } catch {} }
+/* iPhone and iPad: "playback" is for sound that should be heard, so the silent switch or an earlier microphone use doesn't mute it */
+const session = t => { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch {} };
 function speak(text, must = true) {
   if (!text) return;
-  hush();
+  hush(); session('playback');
   const c = S.set.who !== 'device' && clips(text); if (!c) { getVoice(); return deviceSpeak(text, must); }
   const no = speakNo, fail = e => { if (no === speakNo && e?.name !== 'AbortError') deviceSpeak(text, must); };
   try {
@@ -751,12 +759,21 @@ function voice() {
 }
 function deviceSpeak(text, must = true) {
   if (!synth) { if (must) show(text); return; }
-  try {
-    synth.cancel(); utt = new SpeechSynthesisUtterance(text);
-    const v = voice(); if (v) utt.voice = v; utt.lang = v ? v.lang : S.set.lang === 'es' ? 'es-US' : 'en-US'; utt.rate = S.set.rate;
-    utt.onerror = e => { if (must && !['interrupted', 'canceled'].includes(e.error)) show(text); };
-    synth.speak(utt); if (synth.paused) synth.resume();
-  } catch { if (must) show(text); }
+  const no = speakNo;
+  /* first with the chosen voice; if nothing starts, once more with the device's own default; then show the words */
+  const go = again => {
+    if (no !== speakNo) return;
+    let begun = false, over = false;
+    const next = () => { if (over || begun || no !== speakNo) return; over = true; try { synth.cancel(); } catch {} if (!again) setTimeout(go, 120, true); else if (must) show(text); };
+    try {
+      const u = utt = new SpeechSynthesisUtterance(text), v = !again && voice(); if (v) u.voice = v;
+      u.lang = v ? v.lang : S.set.lang === 'es' ? 'es-US' : 'en-US'; u.rate = S.set.rate;
+      u.onstart = u.onend = () => { begun = true; }; u.onerror = next;
+      synth.speak(u); if (synth.paused) synth.resume();
+      setTimeout(() => { if (!synth.speaking) next(); }, 1500);
+    } catch { next(); }
+  };
+  if (Date.now() - cutAt < 150) setTimeout(go, 120); else go();
 }
 function show(t) { const d = $('#show'); d.querySelector('h2').textContent = t; if (!d.open) d.showModal(); }
 
@@ -818,7 +835,7 @@ const msgText = () => cap(S.ui.msg.map(m => m.l).join(' '));
 function word(w, act, i, on) { const l = L(w); return `<button class="w ${w.t}${on ? ' on' : ''}" data-a="${act}" data-i="${i}" lang="${S.set.lang}">${pic(l, w.e)}<span>${esc(cap(l))}</span></button>`; }
 const cats = () => [...CATS, { id: 'mine', en: 'My words', es: 'Mis palabras', e: '⭐', w: S.words.map(w => ({ en: w.name, es: w.name, t: 'n' })) }];
 function head(extra = '') {
-  return `<header class="top"><div class="in bar"><div class="logo" aria-label="OiGO">Oi<i>GO</i></div>${S.ui.lock ? '<button class="hold" data-hold><span>Hold to unlock</span></button>' : `<button data-a="lang" aria-label="Change language. Now ${es() ? 'Spanish' : 'English'}">${es() ? 'Español' : 'English'}</button><button data-a="lock">Child lock</button>`}</div>${extra}</header>`;
+  return (S.ui.lock ? '' : `<a class="home" href="https://autismfamilytoolbox.com/"><span class="in"><span aria-hidden="true">‹</span> ${es() ? 'Volver a' : 'Back to'} The Autism Family Toolbox</span></a>`) + `<header class="top"><div class="in bar"><div class="logo" aria-label="OiGO">Oi<i>GO</i></div>${S.ui.lock ? '<button class="hold" data-hold><span>Hold to unlock</span></button>' : `<button data-a="lang" aria-label="Change language. Now ${es() ? 'Spanish' : 'English'}">${es() ? 'Español' : 'English'}</button><button data-a="lock">Child lock</button>`}</div>${extra}</header>`;
 }
 function vTalk() {
   const u = S.ui, all = cats(), c = all.find(x => x.id === u.cat) || all[0];
@@ -834,24 +851,28 @@ function vTalk() {
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let framed = true; try { framed = window.self !== window.top; } catch {}
-const mic = f => SR && !framed ? `<button class="b" data-a="mic" data-i="${f}" aria-label="Speak instead of typing" style="padding:0 14px"><span style="display:block;width:24px;height:24px">${ic('mic')}</span></button>` : '';
+/* Web pages can't rely on speech recognition on iPhone and iPad (it is off or stalls in many browsers), but the keyboard's own microphone works everywhere */
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const micTip = f => IOS ? `<small id="tip-${f}" hidden>Now tap the microphone on your keyboard and talk. Don't see it? Turn on Enable Dictation in your device's Settings, under General, then Keyboard.</small>` : '';
+const mic = f => IOS || SR && !framed ? `<button type="button" class="b" data-a="mic" data-i="${f}" aria-label="Speak instead of typing" style="padding:0 14px"><span style="display:block;width:24px;height:24px">${ic('mic')}</span></button>` : '';
 function vAsk() {
   const a = S.ui.ask;
   if (a.step === 'setup') return head() + `<main class="in page"><h1>Ask with pictures</h1><p class="lead">Type a question and a few answers. Your child sees big picture cards and taps one.</p>
-  <div class="two"><form class="panel" data-f="ask"><div class="field"><label class="f" for="q">Question</label><div class="row"><input id="q" data-m="ask.q" value="${esc(a.q)}" maxlength="200" placeholder="${es() ? '¿Qué quieres para almorzar?' : 'What do you want for lunch?'}" autocomplete="off">${mic('q')}</div></div>
-  <div class="field"><label class="f" for="o">Answers</label><div class="row"><input id="o" data-m="ask.o" value="${esc(a.o)}" maxlength="600" placeholder="${es() ? 'pizza, sopa, sándwich' : 'pizza, soup, sandwich'}" autocomplete="off">${mic('o')}</div><small>Put a comma or the word "or" between answers. Two to four is a good start.</small></div>
+  <div class="two"><form class="panel" data-f="ask"><div class="field"><label class="f" for="q">Question</label><div class="row"><input id="q" data-m="ask.q" value="${esc(a.q)}" maxlength="200" placeholder="${es() ? '¿Qué quieres para almorzar?' : 'What do you want for lunch?'}" autocomplete="off">${mic('q')}</div>${micTip('q')}</div>
+  <div class="field"><label class="f" for="o">Answers</label><div class="row"><input id="o" data-m="ask.o" value="${esc(a.o)}" maxlength="600" placeholder="${es() ? 'pizza, sopa, sándwich' : 'pizza, soup, sandwich'}" autocomplete="off">${mic('o')}</div>${micTip('o')}<small>Put a comma or the word "or" between answers. Two to four is a good start.</small></div>
   ${a.err ? `<p class="err" role="alert">${esc(a.err)}</p>` : ''}<button class="b pri fill">Show picture cards</button></form>
   <div>${S.sets.length ? `<h2>Your saved questions</h2><div class="panel" style="margin:10px 0 22px;padding:6px 18px">${S.sets.map(s => `<div class="li"><div><h3>${esc(s.q)}</h3><p>${esc(s.o)}</p></div><button class="b pri" data-a="useset" data-i="${esc(s.id)}">Use</button><button class="b" data-a="editset" data-i="${esc(s.id)}">Edit</button><button class="b del" data-a="delset" data-i="${esc(s.id)}">Delete</button></div>`).join('')}</div>` : ''}
   <h2>Ready to use</h2><div class="sets" lang="${S.set.lang}">${SETS.map(s => `<button class="set" data-a="quick" data-i="${s.id}"><span class="es">${split(setOpts(s)).slice(0, 4).map(x => pic(x)).join('')}</span>${esc(s.n[es() ? 1 : 0])}</button>`).join('')}</div></div></div></main>`;
+  const back = S.ui.lock && a.step === 'answer' ? '' : `<div class="in back"><button class="b" data-a="back"><span aria-hidden="true">‹</span> ${es() ? 'Atrás' : 'Back'}</button></div>`;
   const q = `<section class="q" lang="${S.set.lang}"><div class="in"><h1>${esc(a.q)}</h1><button class="hear" data-a="hearq">${ic('vol')}${es() ? 'Oír' : 'Hear'}</button></div></section>`;
   const adult = S.ui.lock ? '' : `<div class="bs">${a.step === 'answer' ? `<button class="b" data-a="saveset">Save this question</button><button class="b" data-a="editq">Edit</button>` : ''}<button class="b" data-a="newq">New question</button></div>`;
   if (a.step === 'answer') {
     const o = split(a.o), oth = es() ? 'otra cosa' : 'something else';
     if (S.set.other && !o.some(x => /^(something else|otra cosa|yes|no|sí)$/i.test(x))) o.push(oth);
-    return head() + q + `<main class="in" style="padding-bottom:28px"><div class="opts" lang="${S.set.lang}">${o.map((x, i) => `<button class="opt${a.peek === x ? ' on' : ''}${x === oth ? ' other' : ''}" data-a="pick" data-v="${esc(x)}">${pic(x, null, a.q)}<span>${esc(cap(x))}</span>${a.peek === x ? `<small>${es() ? 'Toca otra vez para elegir' : 'Tap again to choose'}</small>` : ''}</button>`).join('')}</div>${typeBox()}${adult}</main>`;
+    return head(back) + q + `<main class="in" style="padding-bottom:28px"><div class="opts" lang="${S.set.lang}">${o.map((x, i) => `<button class="opt${a.peek === x ? ' on' : ''}${x === oth ? ' other' : ''}" data-a="pick" data-v="${esc(x)}">${pic(x, null, a.q)}<span>${esc(cap(x))}</span>${a.peek === x ? `<small>${es() ? 'Toca otra vez para elegir' : 'Tap again to choose'}</small>` : ''}</button>`).join('')}</div>${typeBox()}${adult}</main>`;
   }
   const else_ = /^(something else|otra cosa)$/i.test(a.pick);
-  return head() + q + `<main class="in" style="padding-bottom:28px"><section class="done" lang="${S.set.lang}"><div class="disc">${pic(a.pick, null, a.q)}</div><h2>${esc(sentence(a.q, a.pick))}</h2><div class="bs"><button class="b grn" data-a="heara">${es() ? 'Oír otra vez' : 'Hear it again'}</button><button class="b" data-a="again">${es() ? 'Cambiar respuesta' : 'Change my answer'}</button>${else_ ? `<button class="b" data-a="totalk">${es() ? 'Abrir el tablero' : 'Open the talk board'}</button>` : ''}</div></section>${else_ ? typeBox() : ''}${adult}</main>`;
+  return head(back) + q + `<main class="in" style="padding-bottom:28px"><section class="done" lang="${S.set.lang}"><div class="disc">${pic(a.pick, null, a.q)}</div><h2>${esc(sentence(a.q, a.pick))}</h2><div class="bs"><button class="b grn" data-a="heara">${es() ? 'Oír otra vez' : 'Hear it again'}</button><button class="b" data-a="again">${es() ? 'Cambiar respuesta' : 'Change my answer'}</button>${else_ ? `<button class="b" data-a="totalk">${es() ? 'Abrir el tablero' : 'Open the talk board'}</button>` : ''}</div></section>${else_ ? typeBox() : ''}${adult}</main>`;
 }
 const typeBox = () => `<form class="row" data-f="type" style="margin-top:16px"><input id="typed" maxlength="100" autocomplete="off" aria-label="Type an answer" placeholder="${es() ? 'O escribe una respuesta' : 'Or type an answer'}"><button class="b pri">${es() ? 'Decir' : 'Say it'}</button></form>`;
 const scripts = () => [...S.scripts, ...SCRIPTS.filter(s => !S.hid.includes(s.id)).map(s => { const x = es() ? s.es : s.en; return { id: s.id, e: s.e, name: x[0], lines: x.slice(1), starter: 1 }; })];
@@ -873,7 +894,7 @@ function vGrown() {
   <section class="panel"><h2>What each part is for</h2><p><b>Talk</b> is your child's voice. They tap pictures and press Speak.</p><p style="margin-top:10px"><b>Ask</b> helps you ask a question with picture answers.</p><p style="margin-top:10px"><b>Scripts</b> give words to practice for social moments.</p><p style="margin-top:10px"><b>Child lock</b> hides the menus. Hold the unlock button for two seconds to leave.</p></section>
   <section class="panel"><h2>Word colors</h2><p>Colors group words, so they're faster to find.</p><div class="key"><span class="p">People</span><span class="v">Actions</span><span class="d">Describing</span><span class="n">Things</span><span class="s">Social</span><span class="x">No and stop</span></div></section>
   <section class="panel"><h2>Will this slow down speech?</h2><p>The American Speech-Language-Hearing Association says AAC doesn't hinder early speech development, and a child doesn't need any skill first to begin.</p><p class="hint"><a href="https://www.asha.org/practice/early-intervention-provider-support/augmentative-and-alternative-communication-in-early-intervention">ASHA on AAC for young children</a></p><p class="hint"><a href="https://www.healthychildren.org/English/health-issues/conditions/developmental-disabilities/Pages/augmentative-and-alternative-communication-for-children.aspx">American Academy of Pediatrics on AAC</a></p></section>
-  <section class="panel full"><h2>A bridge, with a therapist's help</h2><p>AAC means any way to communicate besides speech, such as pictures or a talking device. OiGO is a simple way to begin. A speech-language pathologist can find the right long-term system for your child, and insurance or school may help pay for it.</p><p class="hint">OiGO gives general support, not medical advice. In an emergency, call 911 or your local number.</p><p style="margin-top:14px"><a href="https://claude.ai/artifact/R5ccqnqwRsnC1Zik5YVHV8"><b>Open The Autism Family Toolbox</b></a></p></section></div>`;
+  <section class="panel full"><h2>A bridge, with a therapist's help</h2><p>AAC means any way to communicate besides speech, such as pictures or a talking device. OiGO is a simple way to begin. A speech-language pathologist can find the right long-term system for your child, and insurance or school may help pay for it.</p><p class="hint">OiGO gives general support, not medical advice. In an emergency, call 911 or your local number.</p><p style="margin-top:14px"><a href="https://autismfamilytoolbox.com/"><b>Open The Autism Family Toolbox</b></a></p></section></div>`;
   if (g === 'words') h = `<div class="g2"><form class="panel" data-f="word"><h2>Add a word</h2><div class="field"><label class="f" for="nw">Word or name</label><input id="nw" data-m="nw" value="${esc(S.ui.nw)}" maxlength="40" placeholder="Blue cup" autocomplete="off"></div><div class="field"><label class="f" for="ph">Photo</label><input id="ph" type="file" accept="image/*"><small>Optional. The photo stays on this device.</small></div><button class="b pri fill">Add word</button></form>
   <section class="panel"><h2>Your words</h2>${S.words.map(w => `<div class="li" style="--e:2.300rem">${pic(w.name)}<div><h3>${esc(w.name)}</h3></div><button class="b del" data-a="delword" data-i="${esc(w.id)}">Delete</button></div>`).join('') || `<p>No words yet. Try your child's favorite cup, toy, food or person.</p>`}<p class="hint">A photo also shows up in Ask whenever an answer has the same name. Add "pizza" with your own photo to use it in place of the drawing.</p></section></div>`;
   if (g === 'log') { const r = logRows(); h = `<div class="bs" style="margin:0 0 14px">${Object.entries(RANGES).sort((a, b) => (a[0] === 'all') - (b[0] === 'all') || a[0] - b[0]).map(([k, v]) => `<button class="b ${S.ui.range === k ? 'sel' : ''}" data-a="range" data-i="${k}" aria-pressed="${S.ui.range === k}">${v}</button>`).join('')}</div><section class="panel log"><h2>${r.length} ${r.length === 1 ? 'message' : 'messages'}</h2><p class="hint">What your child said with OiGO, to share with a therapist.${S.set.log ? '' : ' The log is turned off in Settings.'}</p>${r.length ? `<div class="bs"><button class="b pri" data-a="copylog">Copy for a therapist</button><button class="b del" data-a="clearlog">Delete all</button></div>` : ''}<div style="margin-top:8px">${r.slice(0, 300).map(l => `<div class="li"><div><h3>${esc(l.a)}</h3>${l.q ? `<p>${esc(l.q)}</p>` : ''}</div><time>${esc(when(l.t))}</time></div>`).join('')}</div></section>`; }
@@ -895,27 +916,29 @@ function render(top) {
   scrollTo(0, top ? 0 : y); save();
 }
 const ask = o => { S.ui.ask = { ...S.ui.ask, err: '', ...o }; };
-function openCards(q, o) { ask({ step: 'answer', q, o, peek: '', pick: '' }); render(1); if (S.set.qs) speak(q); }
+function openCards(q, o, ready) { const a = S.ui.ask, was = { q: a.q, o: a.o, sid: a.sid || '' }; ask({ step: 'answer', q, o, sid: ready ? '' : was.sid, was, peek: '', pick: '' }); render(1); if (S.set.qs) speak(q); }
 function choose(v) { const a = S.ui.ask, s = sentence(a.q, v); ask({ step: 'done', pick: v, peek: '', lid: logIt(s, a.q) }); render(1); if (S.set.as) speak(s); }
 async function copy(t, ok) { try { await navigator.clipboard.writeText(t); toast(ok); } catch { toast('Copying was blocked by this browser.'); } }
+let rec = null;
 const wordAt = i => { const [c, n] = i.split('.'); return (c === 'core' ? CORE : cats().find(x => x.id === c).w)[n]; };
 
 const A = {
-  tab(i) { const same = S.ui.tab === i; $('#toast').classList.remove('on'); S.ui.tab = i; if (i === 'talk') S.ui.cat = 'core'; if (i === 'scripts' && same) S.ui.sc = null; if (i === 'ask' && (S.ui.ask.step === 'done' || same && S.ui.ask.step === 'answer')) S.ui.ask = { step: 'setup', q: '', o: '' }; synth?.cancel(); render(1); },
+  tab(i) { const same = S.ui.tab === i; $('#toast').classList.remove('on'); S.ui.tab = i; if (i === 'talk') S.ui.cat = 'core'; if (i === 'scripts' && same) S.ui.sc = null; if (i === 'ask' && (S.ui.ask.step === 'done' || same && S.ui.ask.step === 'answer')) S.ui.ask = { step: 'setup', q: '', o: '' }; hush(); render(1); },
   cat(i) { S.ui.cat = i; render(); },
   w(i) { const w = wordAt(i), l = L(w); if (S.ui.msg.length > 29) return; S.ui.msg.push({ l, e: w.e, t: w.t }); if (S.set.tap) speak(l, false); render(); },
   ph(i) { const l = L(wordAt(i)); logIt(l); speak(l); save(); toast(l); },
   say() { const t = msgText(); if (!t) return toast(es() ? 'Toca un dibujo primero' : 'Tap a picture first'); logIt(t); save(); speak(t); },
-  undo() { S.ui.msg.pop(); render(); }, clear() { S.ui.msg = []; synth?.cancel(); render(); },
+  undo() { S.ui.msg.pop(); render(); }, clear() { S.ui.msg = []; hush(); render(); },
   lang() { S.set.lang = es() ? 'en' : 'es'; S.ui.msg = []; swapQ(); render(); getVoice(); toast(es() ? 'Palabras y voz en español' : 'Words and voice in English'); },
   lock() { S.ui.lock = true; S.ui.ed = null; if (S.ui.tab === 'grown') S.ui.tab = 'talk'; render(1); toast('Locked. Hold the button for 2 seconds to unlock.'); },
   gt(i) { S.ui.tab = 'grown'; S.ui.gt = i; render(1); },
-  quick(i) { const s = SETS.find(x => x.id === i); openCards(es() ? s.es : s.en, setOpts(s)); },
-  useset(i) { const s = S.sets.find(x => x.id === i); openCards(s.q, s.o); },
+  quick(i) { const s = SETS.find(x => x.id === i); openCards(es() ? s.es : s.en, setOpts(s), 1); },
+  useset(i) { const s = S.sets.find(x => x.id === i); openCards(s.q, s.o, 1); },
   editset(i) { const s = S.sets.find(x => x.id === i); ask({ step: 'setup', q: s.q, o: s.o, sid: s.id }); render(1); },
   delset(i) { const s = S.sets.find(x => x.id === i); sure('Delete this question?', s.q, () => { S.sets = S.sets.filter(x => x !== s); render(); }); },
   saveset() { const a = S.ui.ask, s = S.sets.find(x => x.id === a.sid) || S.sets.find(x => norm(x.q) === norm(a.q)); if (s) { s.q = a.q; s.o = split(a.o).join(', '); } else S.sets.unshift({ id: uid(), q: a.q, o: split(a.o).join(', ') }); save(); toast('Saved. Find it under Ask.'); },
-  editq() { ask({ step: 'setup' }); render(1); }, newq() { S.ui.ask = { step: 'setup', q: '', o: '' }; synth?.cancel(); render(1); },
+  editq() { ask({ step: 'setup' }); render(1); }, newq() { S.ui.ask = { step: 'setup', q: '', o: '' }; hush(); render(1); },
+  back() { hush(); const a = S.ui.ask; if (a.step === 'done') return A.again(); ask({ step: 'setup', ...(a.was || {}), peek: '', pick: '' }); render(1); },
   pick(i, el) { const v = el.dataset.v; if (S.set.peek && S.ui.ask.peek !== v) { ask({ peek: v }); speak(v, false); return render(); } choose(v); },
   hearq() { speak(S.ui.ask.q); }, heara() { speak(sentence(S.ui.ask.q, S.ui.ask.pick)); },
   again() { S.log = S.log.filter(l => l.id !== S.ui.ask.lid); ask({ step: 'answer', pick: '', lid: '' }); render(1); },
@@ -932,7 +955,13 @@ const A = {
   clearlog() { sure('Delete the whole log?', 'This removes every message, including older ones not shown here.', () => { S.log = []; render(); }); },
   test() { speak(es() ? 'Hola. Esta es mi voz.' : 'Hello. This is my voice.'); },
   backup() { copy(JSON.stringify({ ...S, ui: undefined }), 'Backup copied. Paste it into a note to keep it.'); },
-  mic(i, el) { try { const r = new SR(); r.lang = es() ? 'es-US' : 'en-US'; el.classList.add('sel'); toast('Listening…'); r.onresult = e => { const t = e.results[0][0].transcript; S.ui.ask[i] = i === 'o' ? split(t).join(', ') : cap(t) + (/[?]$/.test(t) ? '' : '?'); render(); }; r.onerror = () => toast('Voice typing did not work. Please type instead.'); r.onend = () => el.classList.remove('sel'); r.start(); } catch { toast('Voice typing is not available here.'); } },
+  mic(i, el) {
+    if (IOS) { document.querySelectorAll('[id^=tip-]').forEach(t => { t.hidden = t.id !== 'tip-' + i; }); return $('#' + i).focus(); }
+    if (rec) return rec.stop();
+    hush(); session('auto');
+    try { const r = rec = new SR(); r.lang = es() ? 'es-US' : 'en-US'; el.classList.add('sel'); toast('Listening…'); r.onresult = e => { const t = e.results[0][0].transcript; S.ui.ask[i] = i === 'o' ? split(t).join(', ') : cap(t) + (/[?]$/.test(t) ? '' : '?'); render(); }; r.onerror = e => { if (e.error !== 'aborted') toast({ 'not-allowed': 'The microphone is blocked. Allow it for this website in your browser, then try again.', 'audio-capture': 'No microphone was found.', 'no-speech': "I didn't hear anything. Tap the microphone and try again." }[e.error] || 'Voice typing did not work. Please type instead.'); };
+      r.onend = () => { rec = null; el.classList.remove('sel'); }; r.start();
+    } catch { rec = null; el.classList.remove('sel'); toast('Voice typing is not available here.'); } },
 };
 /* a built-in question on screen follows the language */
 function swapQ() { const a = S.ui.ask, s = SETS.find(x => x.en === a.q || x.es === a.q); if (s) S.ui.ask = { step: a.step === 'setup' ? 'setup' : 'answer', q: es() ? s.es : s.en, o: setOpts(s) }; }
