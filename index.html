@@ -190,7 +190,12 @@ input[type=file]::file-selector-button{font:inherit;font-weight:800;min-height:4
 </style>
 </head>
 <body>
-<div id="app"><header class="top"><div class="in bar"><div class="logo">Oi<i>GO</i></div></div></header><p style="padding:20px">Opening your board…</p></div>
+<script>
+/* if OiGO can't start, say so instead of waiting forever */
+(function () { var why = ''; addEventListener('error', function (e) { why = why || e.message || ''; }); addEventListener('unhandledrejection', function (e) { why = why || String(e.reason); });
+  setTimeout(function () { var p = document.getElementById('opening'); if (p) p.innerHTML = 'OiGO is having trouble opening. Your saved words are not deleted. <a href="./">Try again</a>, or close your other OiGO tabs first.', p.appendChild(document.createElement('br')), p.appendChild(document.createTextNode(why)); }, 6000); })();
+</script>
+<div id="app"><header class="top"><div class="in bar"><div class="logo">Oi<i>GO</i></div></div></header><p id="opening" style="padding:20px">Opening your board…</p></div>
 <div id="toast" role="status"></div>
 <dialog id="ask"><h2></h2><p></p><div class="bs"><button class="b" value="n">Cancel</button><button class="b del" value="y">Delete</button></div></dialog>
 <dialog id="show"><h2></h2><button class="b pri" style="margin-top:28px">Close</button></dialog>
@@ -658,7 +663,26 @@ const DEF = { v: 1, set: { lang: 'en', who: 'benji', voice: '', rate: .9, tap: t
   ui: { tab: 'talk', cat: 'core', msg: [], lock: false, gt: 'guide', range: '7', ask: { step: 'setup', q: '', o: '' }, sc: null, ed: null, nw: '' } };
 let S = structuredClone(DEF), saveOK = true, volatile = false;
 const DB = new Promise(res => { try { const r = indexedDB.open('oigo-web', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = r.onblocked = () => res(null); } catch { res(null); } });
+/* Another OiGO tab that the phone has put to sleep can keep storage busy. Then OiGO opens anyway, keeps new entries aside,
+   and adds them to the saved ones as soon as storage answers. Until then it never writes over what is saved. */
+const LATE = 'oigo-web-late'; let ready = false, dirty = false;
+function join(late) {
+  if (!late) return;
+  for (const k of ['words', 'sets', 'scripts', 'log']) { const has = new Set(S[k].map(x => x.id)), add = late[k].filter(x => !has.has(x.id)); S[k] = k === 'log' ? [...S[k], ...add].sort((a, b) => a.t - b.t) : [...add, ...S[k]]; }
+}
 async function load() {
+  const got = read().then(() => {
+    let late = null; try { late = JSON.parse(localStorage.getItem(LATE)); } catch {}
+    if (late) join(clean(late));
+    if (slow) { const now = slow; S.ui = now.ui; join(now); }
+    ready = true; try { localStorage.removeItem(LATE); } catch {}
+    if (slow) { render(); save(); } else if (late) save();
+  });
+  let slow = null;
+  await Promise.race([got, new Promise(r => setTimeout(r, 2500))]);
+  if (!ready) { S = clean(null); slow = S; }
+}
+async function read() {
   const db = await DB; let d = null;
   if (db) d = await new Promise(r => { try { const q = db.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => r(q.result); q.onerror = () => r(null); } catch { r(null); } });
   if (!d) try { d = JSON.parse(localStorage.getItem('oigo-web')); } catch {}
@@ -687,10 +711,12 @@ function clean(d) {
   if (d.ui && typeof d.ui === 'object') { Object.assign(o.ui, d.ui); o.ui.ask = { ...DEF.ui.ask, ...d.ui.ask }; o.ui.msg = arr(o.ui.msg); }
   return o;
 }
-let timer; const save = () => { clearTimeout(timer); timer = setTimeout(flush, 120); };
+let timer; const save = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 120); };
 async function flush() {
-  clearTimeout(timer); const db = await DB, snap = JSON.parse(JSON.stringify(S));
-  if (db) { try { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(snap, 'state'); t.onabort = t.onerror = noSave; return; } catch {} }
+  clearTimeout(timer); if (!dirty) return; dirty = false;
+  if (!ready) { try { localStorage.setItem(LATE, JSON.stringify(S)); } catch {} return; }
+  const db = await DB, snap = JSON.parse(JSON.stringify(S));
+  if (db) { try { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(snap, 'state'); t.onabort = t.onerror = noSave; t.commit?.(); return; } catch {} }
   try { localStorage.setItem('oigo-web', JSON.stringify(snap)); } catch { noSave(); }
 }
 function noSave() { if (saveOK) { saveOK = false; toast('This browser is not saving changes. Copy a backup from Settings.'); } }
@@ -700,7 +726,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 /* ---------- voice ---------- */
 /* Recorded voices. Each pack is one file: a list of phrases, then their sound clips (mp3).
    "core" has words, scripts and ready answers; "more" has the common full sentences. */
-const VER = '3', PACK = 1, packs = {}, waiting = {};
+const VER = '4', PACK = 1, packs = {}, waiting = {};
 let clipAudio, clipUrl, speakNo = 0;
 async function getPack(name) {
   if (packs[name] || waiting[name]) return waiting[name];
@@ -1045,7 +1071,7 @@ app.addEventListener('pointerdown', holdOn); app.addEventListener('keydown', hol
 app.addEventListener('contextmenu', e => { if (e.target.closest('[data-hold],.w,.opt')) e.preventDefault(); });
 $('#show button').onclick = () => $('#show').close();
 
-load().catch(() => {}).then(() => { if (location.hash === '#sound') { S.ui.tab = 'grown'; S.ui.gt = 'sound'; S.ui.lock = false; } render(); flush(); getVoice(); });
+load().catch(() => {}).then(() => { if (location.hash === '#sound') { S.ui.tab = 'grown'; S.ui.gt = 'sound'; S.ui.lock = false; } try { render(); } catch (e) { console.error(e); S.ui = structuredClone(DEF.ui); render(); } flush(); getVoice(); });
 /* extras that only work on OiGO's own website: install and offline use */
 if (!framed && location.protocol === 'https:') { const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.json'; document.head.append(l); navigator.serviceWorker?.register('sw.js').catch(() => {}); }
 }
