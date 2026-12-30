@@ -116,6 +116,9 @@ textarea{line-height:1.6;min-height:150px;resize:vertical}
 .q{background:var(--blue-d);color:#fff}
 .q .in{display:flex;align-items:center;gap:14px;padding-top:16px;padding-bottom:20px}
 .q h1{flex:1;font-size:clamp(1.6rem,5vw,2.6rem)}
+.talking .hear,.talking [data-a=heara]{box-shadow:0 0 0 4px #fff,0 0 0 8px var(--green)}
+.snd{display:grid;gap:14px;margin-top:16px}.snd .b{width:100%;text-align:left}.snd p{margin-top:6px;font-size:.95rem;color:var(--muted);overflow-wrap:anywhere}
+.tip{display:block;margin-top:10px;padding:12px 14px;border-radius:14px;background:#DDE9FF;color:var(--ink);font-weight:800;font-size:1rem;line-height:1.4}
 .back{padding-top:0;padding-bottom:10px}
 .hear{flex:none;border:0;border-radius:20px;background:var(--green);color:var(--green-ink);font-weight:900;font-size:1.05rem;padding:10px 16px;min-height:72px;min-width:78px;display:grid;justify-items:center;align-content:center;gap:2px;line-height:1.1}
 .hear svg{width:30px;height:30px}
@@ -697,7 +700,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 /* ---------- voice ---------- */
 /* Recorded voices. Each pack is one file: a list of phrases, then their sound clips (mp3).
    "core" has words, scripts and ready answers; "more" has the common full sentences. */
-const PACK = 1, packs = {}, waiting = {};
+const VER = '3', PACK = 1, packs = {}, waiting = {};
 let clipAudio, clipUrl, speakNo = 0;
 async function getPack(name) {
   if (packs[name] || waiting[name]) return waiting[name];
@@ -732,12 +735,31 @@ function clips(text) {
 }
 /* iPhones can drop speech that starts in the same moment as cancel(), so cancel only when needed and note when */
 let cutAt = 0;
-function hush() { speakNo++; try { clipAudio?.pause(); } catch {} try { if (synth && (synth.speaking || synth.pending)) { synth.cancel(); cutAt = Date.now(); } } catch {} }
+/* iPhone and iPad: in silent mode, short sounds can be muted. A silent recording playing in a loop asks the phone to treat
+   OiGO like a music player, which silent mode leaves on. It starts with a tap and stops when OiGO is quiet or hidden. */
+let quiet, quietT;
+function helper(on) {
+  clearTimeout(quietT); if (!IOS) return;
+  if (!on) { try { quiet?.pause(); } catch {} return; }
+  try {
+    if (!quiet) {
+      const n = 8000 * 4, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o, t) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); });
+      w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+      quiet = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); quiet.loop = true; quiet.setAttribute('x-webkit-airplay', 'deny');
+    }
+    if (quiet.paused) quiet.play()?.catch(() => {});
+    quietT = setTimeout(helper, 45000, false);
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => document.hidden && helper(false)); addEventListener('pagehide', () => helper(false));
+/* shows on the Hear buttons that OiGO is talking */
+const busy = on => document.body.classList.toggle('talking', on);
+function hush() { speakNo++; busy(false); try { clipAudio?.pause(); } catch {} try { if (synth && (synth.speaking || synth.pending)) { synth.cancel(); cutAt = Date.now(); } } catch {} }
 /* iPhone and iPad: "playback" is for sound that should be heard, so the silent switch or an earlier microphone use doesn't mute it */
 const session = t => { try { if (navigator.audioSession && navigator.audioSession.type !== t) navigator.audioSession.type = t; } catch {} };
 function speak(text, must = true) {
   if (!text) return;
-  hush(); session('playback');
+  hush(); session('playback'); helper(true);
   const c = S.set.who !== 'device' && clips(text); if (!c) { getVoice(); return deviceSpeak(text, must); }
   const no = speakNo, fail = e => { if (no === speakNo && e?.name !== 'AbortError') deviceSpeak(text, must); };
   try {
@@ -745,7 +767,9 @@ function speak(text, must = true) {
     clipAudio.src = clipUrl = URL.createObjectURL(new Blob(c, { type: 'audio/mpeg' }));
     clipAudio.preservesPitch = clipAudio.webkitPreservesPitch = true;
     clipAudio.defaultPlaybackRate = clipAudio.playbackRate = S.set.rate / .9;
-    clipAudio.play()?.catch(fail);
+    const el = clipAudio; busy(true); el.onended = () => busy(false);
+    el.play()?.catch(fail);
+    setTimeout(() => { if (no === speakNo && !el.currentTime && !el.ended) { try { el.pause(); } catch {} fail(); } }, 1500);
   } catch (e) { fail(e); }
 }
 const synth = window.speechSynthesis; let voices = [], utt;
@@ -763,14 +787,15 @@ function deviceSpeak(text, must = true) {
   /* first with the chosen voice; if nothing starts, once more with the device's own default; then show the words */
   const go = again => {
     if (no !== speakNo) return;
-    let begun = false, over = false;
-    const next = () => { if (over || begun || no !== speakNo) return; over = true; try { synth.cancel(); } catch {} if (!again) setTimeout(go, 120, true); else if (must) show(text); };
+    let begun = false, over = false; busy(true);
+    const next = () => { if (over || begun || no !== speakNo) return; over = true; busy(false); try { synth.cancel(); } catch {} if (!again) setTimeout(go, 120, true); else if (must) show(text); };
     try {
       const u = utt = new SpeechSynthesisUtterance(text), v = !again && voice(); if (v) u.voice = v;
       u.lang = v ? v.lang : S.set.lang === 'es' ? 'es-US' : 'en-US'; u.rate = S.set.rate;
-      u.onstart = u.onend = () => { begun = true; }; u.onerror = next;
+      u.onstart = () => { begun = true; }; u.onend = () => { begun = true; if (no === speakNo) busy(false); }; u.onerror = next;
       synth.speak(u); if (synth.paused) synth.resume();
       setTimeout(() => { if (!synth.speaking) next(); }, 1500);
+      if (IOS) setTimeout(next, 2500); // an iPhone can say it is speaking and stay silent
     } catch { next(); }
   };
   if (Date.now() - cutAt < 150) setTimeout(go, 120); else go();
@@ -853,8 +878,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let framed = true; try { framed = window.self !== window.top; } catch {}
 /* Web pages can't rely on speech recognition on iPhone and iPad (it is off or stalls in many browsers), but the keyboard's own microphone works everywhere */
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const micTip = f => IOS ? `<small id="tip-${f}" hidden>Now tap the microphone on your keyboard and talk. Don't see it? Turn on Enable Dictation in your device's Settings, under General, then Keyboard.</small>` : '';
-const mic = f => IOS || SR && !framed ? `<button type="button" class="b" data-a="mic" data-i="${f}" aria-label="Speak instead of typing" style="padding:0 14px"><span style="display:block;width:24px;height:24px">${ic('mic')}</span></button>` : '';
+const micTip = f => IOS && f === 'q' ? '<p class="tip">🎤 To talk instead of typing, tap a box, then tap the microphone on your keyboard.</p>' : '';
+const mic = f => SR && !IOS && !framed ? `<button type="button" class="b" data-a="mic" data-i="${f}" aria-label="Speak instead of typing" style="padding:0 14px"><span style="display:block;width:24px;height:24px">${ic('mic')}</span></button>` : '';
 function vAsk() {
   const a = S.ui.ask;
   if (a.step === 'setup') return head() + `<main class="in page"><h1>Ask with pictures</h1><p class="lead">Type a question and a few answers. Your child sees big picture cards and taps one.</p>
@@ -892,6 +917,7 @@ function vGrown() {
   const g = S.ui.gt, tabs = { guide: 'How to use OiGO', words: 'My words', log: 'Answer log', set: 'Settings' }; let h = '';
   if (g === 'guide') h = `<div class="g2"><section class="panel"><h2>Start here</h2><ol class="steps"><li><b>Use it yourself first.</b> Point to or tap the pictures as you talk, such as "want" and "juice". Your child learns by watching you.</li><li><b>Pause.</b> Give your child quiet time to look and answer before you ask again.</li><li><b>Take every answer.</b> A tap, a word, a sign or a look all count. If they say no, respect it when you can.</li><li><b>Keep it close.</b> Bring it to meals, the car, therapy and appointments.</li></ol></section>
   <section class="panel"><h2>What each part is for</h2><p><b>Talk</b> is your child's voice. They tap pictures and press Speak.</p><p style="margin-top:10px"><b>Ask</b> helps you ask a question with picture answers.</p><p style="margin-top:10px"><b>Scripts</b> give words to practice for social moments.</p><p style="margin-top:10px"><b>Child lock</b> hides the menus. Hold the unlock button for two seconds to leave.</p></section>
+  ${IOS ? '<section class="panel"><h2>No sound on iPhone or iPad?</h2><p>Turn the volume up, then turn off silent mode. On an iPhone, use the switch or Action button on the side, or open Control Center and tap the bell.</p><div class="bs"><button class="b" data-a="gt" data-i="sound">Run a sound check</button></div></section>' : ''}
   <section class="panel"><h2>Word colors</h2><p>Colors group words, so they're faster to find.</p><div class="key"><span class="p">People</span><span class="v">Actions</span><span class="d">Describing</span><span class="n">Things</span><span class="s">Social</span><span class="x">No and stop</span></div></section>
   <section class="panel"><h2>Will this slow down speech?</h2><p>The American Speech-Language-Hearing Association says AAC doesn't hinder early speech development, and a child doesn't need any skill first to begin.</p><p class="hint"><a href="https://www.asha.org/practice/early-intervention-provider-support/augmentative-and-alternative-communication-in-early-intervention">ASHA on AAC for young children</a></p><p class="hint"><a href="https://www.healthychildren.org/English/health-issues/conditions/developmental-disabilities/Pages/augmentative-and-alternative-communication-for-children.aspx">American Academy of Pediatrics on AAC</a></p></section>
   <section class="panel full"><h2>A bridge, with a therapist's help</h2><p>AAC means any way to communicate besides speech, such as pictures or a talking device. OiGO is a simple way to begin. A speech-language pathologist can find the right long-term system for your child, and insurance or school may help pay for it.</p><p class="hint">OiGO gives general support, not medical advice. In an emergency, call 911 or your local number.</p><p style="margin-top:14px"><a href="https://autismfamilytoolbox.com/"><b>Open The Autism Family Toolbox</b></a></p></section></div>`;
@@ -901,7 +927,8 @@ function vGrown() {
   if (g === 'set') { const s = S.set, sw = (k, a, b) => `<label class="sw"><span>${a}<small>${b}</small></span><input type="checkbox" role="switch" id="s-${k}" data-s="${k}" ${s[k] ? 'checked' : ''}></label>`, vs = forLang(), v = voice();
    h = `<div class="g2"><section class="panel"><h2>Voice</h2><div class="field"><label class="f" for="vl">Language for words and voice</label><select id="vl" data-sel="lang"><option value="en" ${es() ? '' : 'selected'}>English</option><option value="es" ${es() ? 'selected' : ''}>Español</option></select></div><div class="field"><label class="f" for="vw">Voice</label><select id="vw" data-sel="who">${Object.entries(WHO).map(([k, n]) => `<option value="${k}" ${s.who === k ? 'selected' : ''}>${n}</option>`).join('')}</select>${s.who === 'device' ? '' : '<small>Recorded voices say OiGO\'s own words and scripts. This device\'s voice says anything you add.</small>'}</div>${vs.length ? `<div class="field"><label class="f" for="vv">${s.who === 'device' ? 'Device voice' : 'Voice for words you add'}</label><select id="vv" data-sel="voice">${vs.map(x => `<option value="${esc(x.voiceURI)}" ${x === v ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : `<p class="hint">${synth ? 'This device has not listed a voice for this language. You can add one in your device settings.' : 'This browser cannot speak aloud, so OiGO shows messages in large letters.'}</p>`}<div class="field"><label class="f" for="vr">Speed</label><select id="vr" data-sel="rate">${[[.6, 'Slow'], [.9, 'Normal'], [1.15, 'Fast']].map(([n, t]) => `<option value="${n}" ${s.rate === n ? 'selected' : ''}>${t}</option>`).join('')}</select></div><div class="bs"><button class="b grn" data-a="test">Test the voice</button></div><p class="hint">No sound? Turn up the volume and check that the device isn't on silent.</p></section>
    <section class="panel"><h2>For your child</h2>${sw('tap', 'Speak each word', 'Say every picture word as it is tapped')}${sw('peek', 'Hear first, then choose', 'In Ask, the first tap says the answer and the second tap picks it')}${sw('other', 'Always offer "Something else"', 'Your child can turn down every answer you gave')}${sw('big', 'Bigger pictures', 'Fewer, larger buttons in each row. This moves words to new spots')}${sw('qs', 'Read questions aloud', 'When picture cards open')}${sw('as', 'Read answers aloud', 'When your child picks a card')}${sw('log', 'Keep an answer log', 'Saved on this device only')}</section>
-   <section class="panel full"><h2>Backup</h2><p>Your words, photos, scripts and log stay in this browser, and nobody else can see them. Clearing the browser deletes them. iPhone and iPad browsers may also clear them on their own, so keep a backup.</p><div class="bs"><button class="b" data-a="backup">Copy backup</button></div><form data-f="restore" style="margin-top:16px"><label class="f" for="bk">Restore from a backup</label><textarea id="bk" rows="3" style="min-height:84px" placeholder="Paste your backup here"></textarea><div class="bs"><button class="b">Restore</button></div></form></section><p class="hint full">OiGO by Brizuela Creative. "Oigo" means "I hear" in Spanish.</p></div>`; }
+   <section class="panel full"><h2>Backup</h2><p>Your words, photos, scripts and log stay in this browser, and nobody else can see them. Clearing the browser deletes them. iPhone and iPad browsers may also clear them on their own, so keep a backup.</p><div class="bs"><button class="b" data-a="backup">Copy backup</button></div><form data-f="restore" style="margin-top:16px"><label class="f" for="bk">Restore from a backup</label><textarea id="bk" rows="3" style="min-height:84px" placeholder="Paste your backup here"></textarea><div class="bs"><button class="b">Restore</button></div></form></section><p class="hint full">OiGO by Brizuela Creative. "Oigo" means "I hear" in Spanish. Version ${VER}.</p><p class="full"><button class="b" data-a="gt" data-i="sound">No sound? Run a sound check</button></p></div>`; }
+  if (g === 'sound') h = `<section class="panel"><h2>Sound check</h2><p>Turn the volume up. Tap each button, wait three seconds, and notice which ones you can hear. If you can't hear any, turn off silent mode on your iPhone or iPad and try again.</p><div class="snd">${SND.map((n, i) => `<div><button class="b pri" data-a="snd" data-i="${i}">${i + 1}. ${n}</button><p id="snd-${i}" role="status">${esc(sndLog[i] || 'Not tried yet')}</p></div>`).join('')}</div><div class="bs"><button class="b" data-a="copysnd">Copy results</button></div><p class="hint">Nothing is sent anywhere.</p></section>`;
   return head() + `<main class="in page"><h1>For grown-ups</h1><div class="tabs">${Object.entries(tabs).map(([k, v]) => `<button class="b ${k === g ? 'sel' : ''}" data-a="gt" data-i="${k}" aria-pressed="${k === g}">${v}</button>`).join('')}</div>${h}</main>`;
 }
 const NAV = [['talk', 'Talk'], ['ask', 'Ask'], ['scripts', 'Scripts'], ['grown', 'Grown-ups']];
@@ -920,6 +947,36 @@ function openCards(q, o, ready) { const a = S.ui.ask, was = { q: a.q, o: a.o, si
 function choose(v) { const a = S.ui.ask, s = sentence(a.q, v); ask({ step: 'done', pick: v, peek: '', lid: logIt(s, a.q) }); render(1); if (S.set.as) speak(s); }
 async function copy(t, ok) { try { await navigator.clipboard.writeText(t); toast(ok); } catch { toast('Copying was blocked by this browser.'); } }
 let rec = null;
+/* Sound check: tries each way of making sound on its own and says what the browser reports */
+const SND = ['Recorded voice, plain', 'Recorded voice, with silent-mode helper', 'Recorded voice, another way', "Device's voice, plain", "Device's voice, with silent-mode helper"], sndLog = []; let sndCtx;
+const sndSay = (i, t) => { sndLog[i] = t; const e = $('#snd-' + i); if (e) e.textContent = t; };
+const sndInfo = () => `OiGO ${VER} | ${navigator.userAgent} | session ${navigator.audioSession ? navigator.audioSession.type + ' ' + navigator.audioSession.state : 'none'} | voice ${S.set.who} ${S.set.lang} | device voices ${voices.length} | files ${Object.keys(packs).join(' ') || 'none'}`;
+function sndTry(i) {
+  hush(); session('playback'); helper(i === 1 || i === 2 || i === 4); const c = i < 3 && clips(es() ? 'Yo quiero pizza' : 'I want pizza'), log = []; const add = t => { log.push(t); sndSay(i, log.join(', ')); };
+  if (i < 3 && !c) { getVoice(); return add('the recording has not loaded yet, wait a few seconds and try again'); }
+  add('started');
+  if (i < 2) {
+    const a = new Audio(), b = new Blob(c, { type: 'audio/mpeg' }), go = u => { a.src = u; a.play().then(() => add('play accepted'), e => add('play refused ' + e.name)); };
+    ['playing', 'ended', 'stalled'].forEach(n => a.addEventListener(n, () => add(n))); a.onerror = () => add('error ' + a.error?.code + ' ' + (a.error?.message || ''));
+    go(URL.createObjectURL(b));
+    return setTimeout(() => add(`position ${a.currentTime.toFixed(1)} of ${(a.duration || 0).toFixed(1)}, volume ${a.volume}${a.muted ? ' muted' : ''}`), 2500);
+  }
+  if (i === 2) {
+    try {
+      sndCtx = sndCtx || new (window.AudioContext || window.webkitAudioContext)(); sndCtx.resume();
+      const b = new Uint8Array(c[0]).buffer;
+      sndCtx.decodeAudioData(b, d => { const n = sndCtx.createBufferSource(); n.buffer = d; n.connect(sndCtx.destination); n.onended = () => add('ended'); n.start(); add('playing'); }, e => add('decode failed ' + e?.name));
+      setTimeout(() => add('state ' + sndCtx.state), 2500);
+    } catch (e) { add('failed ' + e.name); }
+    return;
+  }
+  {
+    if (!synth) return add('not available');
+    const u = utt = new SpeechSynthesisUtterance(es() ? 'Hola, esta es mi voz' : 'Hello, this is my voice'); u.lang = es() ? 'es-US' : 'en-US';
+    u.onstart = () => add('playing'); u.onend = () => add('ended'); u.onerror = e => add('error ' + e.error); synth.speak(u);
+    return setTimeout(() => add(`speaking ${synth.speaking}, waiting ${synth.pending}, paused ${synth.paused}`), 2500);
+  }
+}
 const wordAt = i => { const [c, n] = i.split('.'); return (c === 'core' ? CORE : cats().find(x => x.id === c).w)[n]; };
 
 const A = {
@@ -955,8 +1012,8 @@ const A = {
   clearlog() { sure('Delete the whole log?', 'This removes every message, including older ones not shown here.', () => { S.log = []; render(); }); },
   test() { speak(es() ? 'Hola. Esta es mi voz.' : 'Hello. This is my voice.'); },
   backup() { copy(JSON.stringify({ ...S, ui: undefined }), 'Backup copied. Paste it into a note to keep it.'); },
+  snd(i) { sndTry(+i); }, copysnd() { copy(sndInfo() + '\n' + SND.map((n, i) => `${i + 1}. ${n}: ${sndLog[i] || 'not tried'}`).join('\n'), 'Copied. Paste it into your chat with Claude.'); },
   mic(i, el) {
-    if (IOS) { document.querySelectorAll('[id^=tip-]').forEach(t => { t.hidden = t.id !== 'tip-' + i; }); return $('#' + i).focus(); }
     if (rec) return rec.stop();
     hush(); session('auto');
     try { const r = rec = new SR(); r.lang = es() ? 'es-US' : 'en-US'; el.classList.add('sel'); toast('Listening…'); r.onresult = e => { const t = e.results[0][0].transcript; S.ui.ask[i] = i === 'o' ? split(t).join(', ') : cap(t) + (/[?]$/.test(t) ? '' : '?'); render(); }; r.onerror = e => { if (e.error !== 'aborted') toast({ 'not-allowed': 'The microphone is blocked. Allow it for this website in your browser, then try again.', 'audio-capture': 'No microphone was found.', 'no-speech': "I didn't hear anything. Tap the microphone and try again." }[e.error] || 'Voice typing did not work. Please type instead.'); };
@@ -988,7 +1045,7 @@ app.addEventListener('pointerdown', holdOn); app.addEventListener('keydown', hol
 app.addEventListener('contextmenu', e => { if (e.target.closest('[data-hold],.w,.opt')) e.preventDefault(); });
 $('#show button').onclick = () => $('#show').close();
 
-load().catch(() => {}).then(() => { render(); flush(); getVoice(); });
+load().catch(() => {}).then(() => { if (location.hash === '#sound') { S.ui.tab = 'grown'; S.ui.gt = 'sound'; S.ui.lock = false; } render(); flush(); getVoice(); });
 /* extras that only work on OiGO's own website: install and offline use */
 if (!framed && location.protocol === 'https:') { const l = document.createElement('link'); l.rel = 'manifest'; l.href = 'manifest.json'; document.head.append(l); navigator.serviceWorker?.register('sw.js').catch(() => {}); }
 }
